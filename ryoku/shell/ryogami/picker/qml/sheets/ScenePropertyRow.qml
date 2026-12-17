@@ -31,7 +31,6 @@ Item {
     property real colR: 1
     property real colG: 1
     property real colB: 1
-    property string colorDraft: "1.000 1.000 1.000"
     property string textDraft: ""
 
     implicitWidth: 200 * Theme.scale
@@ -51,7 +50,6 @@ Item {
         root.rangeValue = isFinite(n) ? n : 0
         var c = root._parseColour(root.row.value)
         root.colR = c.r; root.colG = c.g; root.colB = c.b
-        root.colorDraft = root._encodeColour(c.r, c.g, c.b)
         root.textDraft = root.row.value === undefined || root.row.value === null ? "" : String(root.row.value)
     }
 
@@ -64,6 +62,12 @@ Item {
     function _encodeColour(r, g, b) {
         return r.toFixed(3) + " " + g.toFixed(3) + " " + b.toFixed(3)
     }
+    function _hexPart(v) {
+        var n = Math.max(0, Math.min(255, Math.round(root._clamp01(Number(v)) * 255)))
+        var s = n.toString(16).toUpperCase()
+        return s.length < 2 ? "0" + s : s
+    }
+    readonly property string _colourHex: "#" + root._hexPart(root.colR) + root._hexPart(root.colG) + root._hexPart(root.colB)
     function _formatNumber(v) {
         var x = Number(v)
         if (!isFinite(x))
@@ -97,27 +101,25 @@ Item {
         case "slider": return Math.abs(root.rangeValue - Number(root.row.default)) > 1e-9
         case "combo": return root.localChoice !== root.row.default
         case "color": { var c = root._parseColour(root.row.default)
-            return Math.abs(root.colR - c.r) > 1e-4 || Math.abs(root.colG - c.g) > 1e-4 || Math.abs(root.colB - c.b) > 1e-4 }
+            return root._encodeColour(root.colR, root.colG, root.colB) !== root._encodeColour(c.r, c.g, c.b) }
         case "text": return root.textDraft !== (root.row.value === undefined || root.row.value === null ? "" : String(root.row.value))
         }
         return false
     }
 
     function _commitColour() {
-        var v = root._encodeColour(root.colR, root.colG, root.colB)
-        root.colorDraft = v
-        root.committed(root.row.name, v)
+        root.committed(root.row.name, root._encodeColour(root.colR, root.colG, root.colB))
     }
-    function _applyDraft() {
-        var c = root._parseColour(root.colorDraft)
-        root.colR = c.r; root.colG = c.g; root.colB = c.b
+    function _applyHex(hex) {
+        var s = String(hex || "").trim()
+        if (s.charAt(0) === "#")
+            s = s.substring(1)
+        if (!/^[0-9a-fA-F]{6}$/.test(s))
+            return
+        root.colR = parseInt(s.substring(0, 2), 16) / 255
+        root.colG = parseInt(s.substring(2, 4), 16) / 255
+        root.colB = parseInt(s.substring(4, 6), 16) / 255
         root._commitColour()
-    }
-    function _setChannel(ch, v) {
-        if (ch === "r") root.colR = v
-        else if (ch === "g") root.colG = v
-        else root.colB = v
-        root.colorDraft = root._encodeColour(root.colR, root.colG, root.colB)
     }
 
     Column {
@@ -277,146 +279,15 @@ Item {
 
     Component {
         id: colourControl
-        Column {
+        Item {
             width: parent ? parent.width : 0
-            spacing: 7 * Theme.scale
+            implicitHeight: colourPicker.implicitHeight
 
-            RowLayout {
+            LightingColorPicker {
+                id: colourPicker
                 width: parent.width
-                height: implicitHeight
-                spacing: 7 * Theme.scale
-                Rectangle {
-                    Layout.preferredWidth: 38 * Theme.scale
-                    Layout.preferredHeight: 20 * Theme.scale
-                    color: Qt.rgba(root.colR, root.colG, root.colB, 1)
-                    border.width: 1
-                    border.color: Qt.rgba(0, 0, 0, 0.38)
-                }
-                TextField {
-                    id: draftField
-                    Layout.fillWidth: true
-                    variant: "ghost"
-                    placeholder: "1.000 1.000 1.000"
-                    text: root.colorDraft
-                    onEdited: (t) => root.colorDraft = t
-                    onCommitted: (t) => { root.colorDraft = t; root._applyDraft() }
-                }
-                FolioAction {
-                    label: I18n.tr("Set colour")
-                    onTriggered: root._applyDraft()
-                }
-            }
-
-            RowLayout {
-                width: parent.width
-                height: implicitHeight
-                spacing: 7 * Theme.scale
-                Text {
-                    Layout.preferredWidth: 58 * Theme.scale
-                    text: I18n.tr("Red")
-                    font.family: Theme.sans
-                    font.weight: Font.Medium
-                    font.pixelSize: Theme.fontBase
-                    color: Theme.withAlpha(Theme.surfaceText, 0.7)
-                    renderType: Text.NativeRendering
-                }
-                FolioSlider {
-                    id: rSlider
-                    Layout.fillWidth: true
-                    from: 0
-                    to: 1
-                    step: 0.001
-                    onMoved: (v) => root._setChannel("r", v)
-                    onReleased: (v) => { root._setChannel("r", v); root._commitColour() }
-                    Component.onCompleted: value = root.colR
-                    Connections {
-                        target: root
-                        function onColRChanged() { if (!rSlider.dragging) rSlider.value = root.colR }
-                    }
-                }
-                Text {
-                    Layout.preferredWidth: 48 * Theme.scale
-                    text: root.colR.toFixed(3)
-                    horizontalAlignment: Text.AlignRight
-                    font.family: Theme.display
-                    font.pixelSize: Theme.fontBase
-                    color: Theme.withAlpha(Theme.surfaceText, 0.7)
-                    renderType: Text.NativeRendering
-                }
-            }
-            RowLayout {
-                width: parent.width
-                height: implicitHeight
-                spacing: 7 * Theme.scale
-                Text {
-                    Layout.preferredWidth: 58 * Theme.scale
-                    text: I18n.tr("Green")
-                    font.family: Theme.sans
-                    font.weight: Font.Medium
-                    font.pixelSize: Theme.fontBase
-                    color: Theme.withAlpha(Theme.surfaceText, 0.7)
-                    renderType: Text.NativeRendering
-                }
-                FolioSlider {
-                    id: gSlider
-                    Layout.fillWidth: true
-                    from: 0
-                    to: 1
-                    step: 0.001
-                    onMoved: (v) => root._setChannel("g", v)
-                    onReleased: (v) => { root._setChannel("g", v); root._commitColour() }
-                    Component.onCompleted: value = root.colG
-                    Connections {
-                        target: root
-                        function onColGChanged() { if (!gSlider.dragging) gSlider.value = root.colG }
-                    }
-                }
-                Text {
-                    Layout.preferredWidth: 48 * Theme.scale
-                    text: root.colG.toFixed(3)
-                    horizontalAlignment: Text.AlignRight
-                    font.family: Theme.display
-                    font.pixelSize: Theme.fontBase
-                    color: Theme.withAlpha(Theme.surfaceText, 0.7)
-                    renderType: Text.NativeRendering
-                }
-            }
-            RowLayout {
-                width: parent.width
-                height: implicitHeight
-                spacing: 7 * Theme.scale
-                Text {
-                    Layout.preferredWidth: 58 * Theme.scale
-                    text: I18n.tr("Blue")
-                    font.family: Theme.sans
-                    font.weight: Font.Medium
-                    font.pixelSize: Theme.fontBase
-                    color: Theme.withAlpha(Theme.surfaceText, 0.7)
-                    renderType: Text.NativeRendering
-                }
-                FolioSlider {
-                    id: bSlider
-                    Layout.fillWidth: true
-                    from: 0
-                    to: 1
-                    step: 0.001
-                    onMoved: (v) => root._setChannel("b", v)
-                    onReleased: (v) => { root._setChannel("b", v); root._commitColour() }
-                    Component.onCompleted: value = root.colB
-                    Connections {
-                        target: root
-                        function onColBChanged() { if (!bSlider.dragging) bSlider.value = root.colB }
-                    }
-                }
-                Text {
-                    Layout.preferredWidth: 48 * Theme.scale
-                    text: root.colB.toFixed(3)
-                    horizontalAlignment: Text.AlignRight
-                    font.family: Theme.display
-                    font.pixelSize: Theme.fontBase
-                    color: Theme.withAlpha(Theme.surfaceText, 0.7)
-                    renderType: Text.NativeRendering
-                }
+                value: root._colourHex
+                onChosen: (hex) => root._applyHex(hex)
             }
         }
     }
