@@ -107,9 +107,13 @@ Workshop tab as soon as the first scan after a fresh install finishes.
 
 Web projects (Wallpaper Engine `type: "web"`, such as Matrix Rain) render
 through `ryogami-web`, a WebKitGTK layer-shell host spawned per output by the
-daemon. Each project's declared properties are exposed in Scene properties and
-applied live through `applyUserProperties` (with `applyGeneralProperties` for
-the configured FPS); scene and web property overrides persist together.
+daemon, covering the whole output including the gaps around the bar islands.
+Each project's declared properties are exposed in Scene properties (including
+text and file-path inputs) and applied live through `applyUserProperties` (with
+`applyGeneralProperties` for the configured FPS); scene and web property
+overrides persist together. Pages that call `window.wallpaperRegisterAudioListener`
+receive a 128-value stereo spectrum (64 log-spaced bands per channel) captured
+from the default PulseAudio/PipeWire sink monitor while a web wallpaper runs.
 
 Scenes that follow the cursor (camera parallax, mouse-driven effects) react
 while the pointer is over the desktop, the same way Stage's Parallax does. The
