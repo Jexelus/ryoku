@@ -76,6 +76,7 @@ func TestWebManagerSharesHelperAndRoutesOutputs(t *testing.T) {
 
 	m := newWebManager()
 	m.bin = script
+	m.reap = false // never pkill the user's live helper from a unit test
 	defer m.Stop()
 
 	waitLog := func(want string, count int) {

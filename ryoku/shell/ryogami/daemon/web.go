@@ -97,12 +97,14 @@ type webManager struct {
 	bin         string
 	log         *os.File
 	audioCancel context.CancelFunc
+	reap        bool
 }
 
 func newWebManager() *webManager {
 	return &webManager{
 		slots: map[string]*webSlot{},
 		bin:   webBinary(),
+		reap:  true,
 	}
 }
 
@@ -474,6 +476,9 @@ func (m *webManager) StopOutputs(want []string) {
 }
 
 func (m *webManager) reapOrphans() {
+	if !m.reap {
+		return
+	}
 	_ = exec.Command("pkill", "-x", webDaemon).Run()
 }
 
