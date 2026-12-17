@@ -66,7 +66,8 @@ func TestAudioLoopStreamsSpectrumFrames(t *testing.T) {
 
 	m := newWebManager()
 	out := make(chan string, 4)
-	m.procs["DP-2"] = &webProc{out: out}
+	m.helper = &webHelper{out: out}
+	m.slots["DP-2"] = &webSlot{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

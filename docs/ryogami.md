@@ -106,8 +106,11 @@ override both. Scenes, videos and web projects already on disk show up in the
 Workshop tab as soon as the first scan after a fresh install finishes.
 
 Web projects (Wallpaper Engine `type: "web"`, such as Matrix Rain) render
-through `ryogami-web`, a WebKitGTK layer-shell host spawned per output by the
-daemon, covering the whole output including the gaps around the bar islands.
+through one `ryogami-web`, a WebKitGTK host owning one layer-shell window/view
+per output, covering the whole output including the gaps around the bar
+islands. Outputs share a single WebKitWebContext and WebKitNetworkProcess while
+each still has its own WebKitWebProcess, so adding a monitor does not duplicate
+the UI and network processes.
 Each project's declared properties are exposed in Scene properties (including
 text and file-path inputs) and applied live through `applyUserProperties` (with
 `applyGeneralProperties` for the configured FPS); scene and web property

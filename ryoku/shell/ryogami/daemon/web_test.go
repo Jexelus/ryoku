@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestWebPayloadMergesOverridesAndFps(t *testing.T) {
@@ -59,5 +61,106 @@ func TestWebPayloadMergesOverridesAndFps(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWebManagerSharesHelperAndRoutesOutputs(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "helper.log")
+	script := filepath.Join(dir, "fake-web")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec /bin/cat >> \"$FAKE_WEB_LOG\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_WEB_LOG", logPath)
+	t.Setenv("PATH", dir)
+
+	m := newWebManager()
+	m.bin = script
+	defer m.Stop()
+
+	waitLog := func(want string, count int) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			b, _ := os.ReadFile(logPath)
+			if strings.Count(string(b), want) >= count {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("helper log missing %d x %q; got:\n%s", count, want, b)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	helperPID := func() int {
+		t.Helper()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.helper == nil || m.helper.cmd == nil || m.helper.cmd.Process == nil {
+			t.Fatal("helper is not running")
+		}
+		return m.helper.cmd.Process.Pid
+	}
+	countInLog := func(sub string) int {
+		b, _ := os.ReadFile(logPath)
+		return strings.Count(string(b), sub)
+	}
+
+	props1 := `{"properties":{"a":{"value":1}},"general":{"fps":60}}`
+	if err := m.Show("3388459280", "/tmp/item", "file:///tmp/item/index.html", []string{"DP-1", "DP-2"}, props1, "Cover"); err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	waitLog("VDP-1\tfile:///tmp/item/index.html\tCover\t", 1)
+	waitLog("VDP-2\tfile:///tmp/item/index.html\tCover\t", 1)
+	waitLog("PDP-1\t"+props1, 1)
+	waitLog("PDP-2\t"+props1, 1)
+	pid := helperPID()
+
+	props2 := `{"properties":{"a":{"value":2}},"general":{"fps":60}}`
+	if err := m.Show("3388459280", "/tmp/item", "file:///tmp/item/index.html", []string{"DP-1", "DP-2"}, props2, "Cover"); err != nil {
+		t.Fatalf("Show update: %v", err)
+	}
+	waitLog("PDP-1\t"+props2, 1)
+	waitLog("PDP-2\t"+props2, 1)
+	if got := countInLog("VDP-1\t"); got != 1 {
+		t.Fatalf("property update recreated DP-1 view: %d V lines", got)
+	}
+	if got := countInLog("VDP-2\t"); got != 1 {
+		t.Fatalf("property update recreated DP-2 view: %d V lines", got)
+	}
+	if helperPID() != pid {
+		t.Fatal("property update restarted the shared helper")
+	}
+
+	props3 := `{"properties":{"a":{"value":3}},"general":{"fps":60}}`
+	if err := m.Show("3388459280", "/tmp/item", "file:///tmp/item/other.html", []string{"DP-1"}, props3, "Cover"); err != nil {
+		t.Fatalf("Show replace: %v", err)
+	}
+	waitLog("VDP-1\tfile:///tmp/item/other.html\tCover\t", 1)
+	waitLog("PDP-1\t"+props3, 1)
+	if got := countInLog("VDP-2\t"); got != 1 {
+		t.Fatalf("changing DP-1 recreated DP-2 view: %d V lines", got)
+	}
+	if helperPID() != pid {
+		t.Fatal("changing one output restarted the shared helper")
+	}
+
+	m.StopOutputs([]string{"DP-1"})
+	waitLog("RDP-1\n", 1)
+	m.mu.Lock()
+	_, stillDP2 := m.slots["DP-2"]
+	stillHelper := m.helper != nil
+	m.mu.Unlock()
+	if !stillDP2 || !stillHelper {
+		t.Fatalf("after removing DP-1: dp2=%v helper=%v", stillDP2, stillHelper)
+	}
+
+	m.StopOutputs([]string{"DP-2"})
+	m.mu.Lock()
+	remaining := len(m.slots)
+	helperGone := m.helper == nil
+	m.mu.Unlock()
+	if remaining != 0 || !helperGone {
+		t.Fatalf("after removing last output: slots=%d helperGone=%v", remaining, helperGone)
 	}
 }

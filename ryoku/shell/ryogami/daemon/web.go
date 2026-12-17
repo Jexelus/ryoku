@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,84 +19,80 @@ import (
 
 const webDaemon = "ryogami-web"
 
-type webSpec struct {
+type webSlot struct {
 	output  string
 	weID    string
 	itemDir string
 	url     string
 	fit     string
-	args    []string
+	viewKey string
+	viewCmd string
 	props   string
-	paused  bool
 }
 
-type webProc struct {
+type webHelper struct {
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
 	out       chan string
 	closeOnce sync.Once
-	output    string
-	weID      string
-	itemDir   string
-	url       string
-	fit       string
-	argsKey   string
-	props     string
 	gen       int64
 }
 
-func (p *webProc) startWriter() {
-	p.out = make(chan string, 64)
+func (h *webHelper) startWriter() {
+	h.out = make(chan string, 64)
 	go func() {
-		defer p.stdin.Close()
-		for line := range p.out {
-			if _, err := io.WriteString(p.stdin, line+"\n"); err != nil {
+		defer h.stdin.Close()
+		for line := range h.out {
+			if _, err := io.WriteString(h.stdin, line+"\n"); err != nil {
 				return
 			}
 		}
 	}()
 }
 
-func (p *webProc) enqueue(line string, wait bool) bool {
-	if p.out == nil {
+func (h *webHelper) enqueue(line string, wait bool) bool {
+	if h.out == nil {
 		return false
 	}
 	if wait {
 		timer := time.NewTimer(500 * time.Millisecond)
 		defer timer.Stop()
 		select {
-		case p.out <- line:
+		case h.out <- line:
 			return true
 		case <-timer.C:
 			return false
 		}
 	}
 	select {
-	case p.out <- line:
+	case h.out <- line:
 		return true
 	default:
 		return false
 	}
 }
 
-func (p *webProc) closeInput() {
-	p.closeOnce.Do(func() {
-		if p.out != nil {
-			close(p.out)
-		} else if p.stdin != nil {
-			_ = p.stdin.Close()
+func (h *webHelper) closeInput() {
+	h.closeOnce.Do(func() {
+		if h.out != nil {
+			close(h.out)
+		} else if h.stdin != nil {
+			_ = h.stdin.Close()
 		}
 	})
 }
 
-// webManager drives one ryogami-web WebKitGTK layer-shell process per output.
+// webManager drives one ryogami-web WebKitGTK host for all outputs. The helper
+// shares a single WebKitWebContext and WebKitNetworkProcess between outputs;
+// each output still gets its own WebKitWebView/WebKitWebProcess and layer shell
+// window inside that host.
 type webManager struct {
 	mu          sync.Mutex
 	gen         int64
-	procs       map[string]*webProc
-	slotGen     map[string]int64
-	deaths      map[string]int
-	deathAt     map[string]time.Time
+	helper      *webHelper
+	slots       map[string]*webSlot
+	deaths      int
+	deathAt     time.Time
 	paused      bool
 	bin         string
 	log         *os.File
@@ -104,11 +101,8 @@ type webManager struct {
 
 func newWebManager() *webManager {
 	return &webManager{
-		procs:   map[string]*webProc{},
-		slotGen: map[string]int64{},
-		deaths:  map[string]int{},
-		deathAt: map[string]time.Time{},
-		bin:     webBinary(),
+		slots: map[string]*webSlot{},
+		bin:   webBinary(),
 	}
 }
 
@@ -170,29 +164,39 @@ func (m *webManager) targets(outputs []string) []string {
 	return append([]string(nil), outputs...)
 }
 
-func (m *webManager) launchArgs(spec webSpec) []string {
-	x, y, width, height, scale, model := outputLaunchInfo(spec.output)
-	args := []string{"--url", spec.url, "--output", spec.output, "--fit", spec.fit}
-	if x >= 0 && y >= 0 {
-		args = append(args, "--x", fmt.Sprint(x), "--y", fmt.Sprint(y))
-	}
-	if width > 0 && height > 0 {
-		args = append(args, "--width", fmt.Sprint(width), "--height", fmt.Sprint(height))
-	}
-	if scale > 0 {
-		args = append(args, "--scale", strconv.FormatFloat(scale, 'f', -1, 64))
-	}
-	if model != "" {
-		args = append(args, "--model", model)
-	}
-	return args
+// cleanField keeps tab-separated stdin frames unambiguous.
+func cleanField(s string) string {
+	s = strings.ReplaceAll(s, "\t", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return s
 }
 
-func argsKey(args []string) string { return strings.Join(args, "\x00") }
+// viewCommand builds the helper command that creates or replaces an output's
+// WebKitWebView and layer-shell window.
+func (m *webManager) viewCommand(output, pageURL, fit string) (cmd, key string) {
+	x, y, width, height, scale, model := outputLaunchInfo(output)
+	fields := []string{
+		"V" + cleanField(output),
+		cleanField(pageURL),
+		cleanField(fit),
+		strconv.Itoa(x),
+		strconv.Itoa(y),
+		strconv.Itoa(width),
+		strconv.Itoa(height),
+		strconv.FormatFloat(scale, 'f', -1, 64),
+		cleanField(model),
+	}
+	cmd = strings.Join(fields, "\t")
+	return cmd, cmd
+}
 
-func (m *webManager) spawnLocked(spec webSpec, gen int64) *webProc {
-	args := m.launchArgs(spec)
-	cmd := exec.Command(m.bin, args...)
+func propsCommand(output, propsJSON string) string {
+	return "P" + output + "\t" + propsJSON
+}
+
+func (m *webManager) spawnHelperLocked(gen int64) *webHelper {
+	cmd := exec.Command(m.bin)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
 	logPath := m.logPath()
 	var logFile *os.File
@@ -208,75 +212,123 @@ func (m *webManager) spawnLocked(spec webSpec, gen int64) *webProc {
 		if logFile != nil {
 			_ = logFile.Close()
 		}
-		fmt.Fprintf(os.Stderr, "ryogami: %s stdin on %q: %v\n", webDaemon, spec.output, err)
+		fmt.Fprintf(os.Stderr, "ryogami: %s stdin: %v\n", webDaemon, err)
 		return nil
 	}
 	if err := cmd.Start(); err != nil {
 		if logFile != nil {
 			_ = logFile.Close()
 		}
-		fmt.Fprintf(os.Stderr, "ryogami: launch %s on %q: %v\n", webDaemon, spec.output, err)
+		fmt.Fprintf(os.Stderr, "ryogami: launch %s: %v\n", webDaemon, err)
 		return nil
 	}
 	if logFile != nil {
 		_ = logFile.Close()
 	}
-	props := spec.props
-	if strings.TrimSpace(props) == "" {
-		props = `{"properties":{},"general":{}}`
-	}
-	proc := &webProc{
-		cmd:     cmd,
-		stdin:   stdin,
-		output:  spec.output,
-		weID:    spec.weID,
-		itemDir: spec.itemDir,
-		url:     spec.url,
-		fit:     spec.fit,
-		argsKey: argsKey(args),
-		props:   props,
-		gen:     gen,
-	}
-	proc.startWriter()
-	proc.enqueue("P"+props, false)
+	h := &webHelper{cmd: cmd, stdin: stdin, gen: gen}
+	h.startWriter()
 	if m.paused {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGSTOP)
 	}
-	go m.watch(proc, spec)
-	return proc
+	go m.watch(h)
+	return h
 }
 
-func (m *webManager) watch(proc *webProc, spec webSpec) {
-	err := proc.cmd.Wait()
-	m.mu.Lock()
-	tracked := m.procs[proc.output] == proc
-	if tracked {
-		delete(m.procs, proc.output)
+func (m *webManager) sortedSlotOutputsLocked() []string {
+	outs := make([]string, 0, len(m.slots))
+	for output := range m.slots {
+		outs = append(outs, output)
 	}
-	if len(m.procs) == 0 {
+	sort.Strings(outs)
+	return outs
+}
+
+func (m *webManager) sendAllSlotsLocked(h *webHelper) bool {
+	for _, output := range m.sortedSlotOutputsLocked() {
+		slot := m.slots[output]
+		if !h.enqueue(slot.viewCmd, true) {
+			return false
+		}
+		if slot.props != "" && !h.enqueue(propsCommand(output, slot.props), true) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *webManager) startHelperLocked(gen int64) error {
+	if len(m.slots) == 0 {
+		return nil
+	}
+	h := m.spawnHelperLocked(gen)
+	if h == nil {
+		return fmt.Errorf("%s could not start", webDaemon)
+	}
+	m.helper = h
+	if !m.sendAllSlotsLocked(h) {
+		m.helper = nil
+		m.killHelperLocked(h)
+		m.stopAudioLocked()
+		return fmt.Errorf("%s stopped accepting commands", webDaemon)
+	}
+	m.ensureAudioLocked()
+	return nil
+}
+
+func (m *webManager) killHelperLocked(h *webHelper) {
+	if h == nil {
+		return
+	}
+	h.closeInput()
+	if h.cmd != nil && h.cmd.Process != nil {
+		_ = syscall.Kill(-h.cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+func (m *webManager) restartHelperLocked(gen int64) error {
+	if h := m.helper; h != nil {
+		m.helper = nil
+		m.killHelperLocked(h)
+	}
+	m.stopAudioLocked()
+	return m.startHelperLocked(gen)
+}
+
+func (m *webManager) watch(h *webHelper) {
+	err := h.cmd.Wait()
+	m.mu.Lock()
+	tracked := m.helper == h
+	var gen int64
+	if tracked {
+		gen = h.gen
+		m.helper = nil
 		m.stopAudioLocked()
 	}
 	m.mu.Unlock()
-	proc.closeInput()
+	h.closeInput()
 	if !tracked {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "ryogami: %s on %q exited unexpectedly: %v\n", webDaemon, proc.output, err)
-	m.respawn(proc.output, spec, proc.gen)
+	fmt.Fprintf(os.Stderr, "ryogami: %s exited unexpectedly: %v\n", webDaemon, err)
+	m.respawn(gen)
 }
 
-func (m *webManager) respawn(output string, spec webSpec, gen int64) {
+func (m *webManager) respawn(gen int64) {
 	m.mu.Lock()
 	now := time.Now()
-	if now.Sub(m.deathAt[output]) > time.Minute {
-		m.deaths[output] = 0
+	if now.Sub(m.deathAt) > time.Minute {
+		m.deaths = 0
 	}
-	m.deaths[output]++
-	m.deathAt[output] = now
-	n := m.deaths[output]
+	m.deaths++
+	m.deathAt = now
+	n := m.deaths
+	pending := len(m.slots) > 0
 	m.mu.Unlock()
+	if !pending {
+		return
+	}
 	if n > 5 {
-		fmt.Fprintf(os.Stderr, "ryogami: %s on %q keeps dying; leaving the preview still\n", webDaemon, output)
+		fmt.Fprintf(os.Stderr, "ryogami: %s keeps dying; leaving the preview still\n", webDaemon)
 		return
 	}
 	delay := time.Second << (n - 1)
@@ -286,19 +338,16 @@ func (m *webManager) respawn(output string, spec webSpec, gen int64) {
 	time.Sleep(delay)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.slotGen[output] != gen {
+	if m.gen != gen || m.helper != nil || len(m.slots) == 0 {
 		return
 	}
-	if _, ok := m.procs[output]; ok {
-		return
-	}
-	if proc := m.spawnLocked(spec, gen); proc != nil {
-		m.procs[output] = proc
-		m.ensureAudioLocked()
+	if err := m.startHelperLocked(gen); err != nil {
+		fmt.Fprintf(os.Stderr, "ryogami: respawn %s: %v\n", webDaemon, err)
 	}
 }
 
-// Show starts or updates web wallpaper processes for the addressed outputs.
+// Show starts or updates web wallpaper views for the addressed outputs. All
+// outputs share one helper process.
 func (m *webManager) Show(weID, itemDir, pageURL string, outputs []string, propsJSON, fit string) error {
 	targets := m.targets(outputs)
 	if len(targets) == 0 {
@@ -311,81 +360,116 @@ func (m *webManager) Show(weID, itemDir, pageURL string, outputs []string, props
 	}
 	m.gen++
 	gen := m.gen
+	m.deaths = 0
+	m.deathAt = time.Time{}
+
+	type slotChange struct {
+		output       string
+		viewChanged  bool
+		propsChanged bool
+	}
+	var changes []slotChange
 	for _, output := range targets {
-		spec := webSpec{
+		if output == "" {
+			continue
+		}
+		viewCmd, viewKey := m.viewCommand(output, pageURL, fit)
+		old := m.slots[output]
+		slot := &webSlot{
 			output:  output,
 			weID:    weID,
 			itemDir: itemDir,
 			url:     pageURL,
 			fit:     fit,
+			viewKey: viewKey,
+			viewCmd: viewCmd,
 			props:   propsJSON,
 		}
-		args := m.launchArgs(spec)
-		key := argsKey(args)
-		delete(m.deaths, output)
-		delete(m.deathAt, output)
-		if existing := m.procs[output]; existing != nil &&
-			existing.weID == weID && existing.itemDir == itemDir &&
-			existing.fit == fit && existing.argsKey == key {
-			if existing.enqueue("P"+propsJSON, true) {
-				existing.props = propsJSON
-				m.slotGen[output] = gen
-				existing.gen = gen
-				continue
+		m.slots[output] = slot
+		if old != nil && old.viewKey == viewKey {
+			propsChanged := old.weID != weID || old.itemDir != itemDir || old.props != propsJSON
+			if propsChanged {
+				changes = append(changes, slotChange{output: output, propsChanged: true})
 			}
-			m.killProcLocked(existing)
-			delete(m.procs, output)
-		} else if existing != nil {
-			m.killProcLocked(existing)
-			delete(m.procs, output)
+			continue
 		}
-		m.slotGen[output] = gen
-		proc := m.spawnLocked(spec, gen)
-		if proc == nil {
-			return fmt.Errorf("%s could not start for output %s", webDaemon, output)
+		changes = append(changes, slotChange{output: output, viewChanged: true, propsChanged: true})
+	}
+
+	if len(m.slots) == 0 {
+		return nil
+	}
+	if m.helper == nil {
+		return m.startHelperLocked(gen)
+	}
+	m.helper.gen = gen
+	for _, change := range changes {
+		slot := m.slots[change.output]
+		if change.viewChanged {
+			if !m.helper.enqueue(slot.viewCmd, true) {
+				return m.restartHelperLocked(gen)
+			}
 		}
-		m.procs[output] = proc
+		if change.propsChanged {
+			if !m.helper.enqueue(propsCommand(change.output, slot.props), true) {
+				return m.restartHelperLocked(gen)
+			}
+		}
 	}
-	if len(m.procs) > 0 {
-		m.ensureAudioLocked()
-	}
+	m.ensureAudioLocked()
 	return nil
 }
 
-func (m *webManager) killProcLocked(proc *webProc) {
-	proc.closeInput()
-	if proc.cmd != nil && proc.cmd.Process != nil {
-		_ = syscall.Kill(-proc.cmd.Process.Pid, syscall.SIGKILL)
-	}
-}
-
-// StopOutputs tears down web hosts on the named outputs (empty or "*" means all).
+// StopOutputs tears down web views on the named outputs (empty or "*" means all).
 func (m *webManager) StopOutputs(want []string) {
 	all := len(want) == 0 || contains(want, "*")
 	m.mu.Lock()
 	m.gen++
 	gen := m.gen
 	if all {
-		for k, p := range m.procs {
-			m.killProcLocked(p)
-			delete(m.procs, k)
-		}
-		m.slotGen = map[string]int64{}
+		m.slots = map[string]*webSlot{}
+		h := m.helper
+		m.helper = nil
 		m.stopAudioLocked()
+		if h != nil {
+			m.killHelperLocked(h)
+		}
 		m.mu.Unlock()
 		m.reapOrphans()
 		return
 	}
+	var removed []string
 	for _, output := range want {
-		m.slotGen[output] = gen
-		if p := m.procs[output]; p != nil {
-			m.killProcLocked(p)
-			delete(m.procs, output)
+		if _, ok := m.slots[output]; ok {
+			delete(m.slots, output)
+			removed = append(removed, output)
 		}
 	}
-	if len(m.procs) == 0 {
+	if len(m.slots) == 0 {
+		h := m.helper
+		m.helper = nil
 		m.stopAudioLocked()
+		if h != nil {
+			m.killHelperLocked(h)
+		}
+		m.mu.Unlock()
+		return
 	}
+	if m.helper == nil {
+		m.mu.Unlock()
+		return
+	}
+	m.helper.gen = gen
+	for _, output := range removed {
+		if !m.helper.enqueue("R"+output, true) {
+			if err := m.restartHelperLocked(gen); err != nil {
+				fmt.Fprintf(os.Stderr, "ryogami: restart %s: %v\n", webDaemon, err)
+			}
+			m.mu.Unlock()
+			return
+		}
+	}
+	m.ensureAudioLocked()
 	m.mu.Unlock()
 }
 
@@ -393,21 +477,22 @@ func (m *webManager) reapOrphans() {
 	_ = exec.Command("pkill", "-x", webDaemon).Run()
 }
 
-// Stop kills every helper and any orphan from an earlier daemon instance.
+// Stop kills the helper and any orphan from an earlier daemon instance.
 func (m *webManager) Stop() {
 	m.mu.Lock()
 	m.gen++
-	for k, p := range m.procs {
-		m.killProcLocked(p)
-		delete(m.procs, k)
-	}
-	m.slotGen = map[string]int64{}
+	m.slots = map[string]*webSlot{}
+	h := m.helper
+	m.helper = nil
 	m.stopAudioLocked()
+	if h != nil {
+		m.killHelperLocked(h)
+	}
 	m.mu.Unlock()
 	m.reapOrphans()
 }
 
-// Pause halts helper process groups in place, matching the video player.
+// Pause halts the helper process group in place, matching the video player.
 func (m *webManager) Pause(paused bool) {
 	sig := syscall.SIGCONT
 	if paused {
@@ -419,16 +504,14 @@ func (m *webManager) Pause(paused bool) {
 		return
 	}
 	m.paused = paused
-	for _, p := range m.procs {
-		if p.cmd != nil && p.cmd.Process != nil {
-			_ = syscall.Kill(-p.cmd.Process.Pid, sig)
-		}
+	if m.helper != nil && m.helper.cmd != nil && m.helper.cmd.Process != nil {
+		_ = syscall.Kill(-m.helper.cmd.Process.Pid, sig)
 	}
 }
 
-// Playing reports whether any web host is tracked.
+// Playing reports whether a web host is running.
 func (m *webManager) Playing() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.procs) > 0
+	return m.helper != nil && len(m.slots) > 0
 }
