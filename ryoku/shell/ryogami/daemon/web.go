@@ -479,7 +479,41 @@ func (m *webManager) reapOrphans() {
 	if !m.reap {
 		return
 	}
-	_ = exec.Command("pkill", "-x", webDaemon).Run()
+	// Reap only helpers left behind by a dead daemon. A live ryogami daemon's
+	// helper (for example the user's service while tests start a test daemon)
+	// has a parent named ryogami and must survive.
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 1 || pid == os.Getpid() {
+			continue
+		}
+		comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+		if err != nil || strings.TrimSpace(string(comm)) != webDaemon {
+			continue
+		}
+		status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		if err != nil {
+			continue
+		}
+		ppid := 0
+		for _, line := range strings.Split(string(status), "\n") {
+			if strings.HasPrefix(line, "PPid:") {
+				_, _ = fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "PPid:")), "%d", &ppid)
+				break
+			}
+		}
+		if ppid > 1 {
+			parentComm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", ppid))
+			if strings.HasPrefix(strings.TrimSpace(string(parentComm)), "ryogami") {
+				continue
+			}
+		}
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+	}
 }
 
 // Stop kills the helper and any orphan from an earlier daemon instance.
