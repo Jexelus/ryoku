@@ -102,8 +102,14 @@ Ryogami looks for Wallpaper Engine in every library Steam lists in
 `libraryfolders.vdf`, so an install on a second drive or under Flatpak Steam
 shows its Workshop scenes, and scenes render with that install's `assets`
 folder. **Workshop directory** and **WE assets directory** in Settings > Sources
-override both. Scenes already on disk show up in the Workshop tab as soon as
-the first scan after a fresh install finishes.
+override both. Scenes, videos and web projects already on disk show up in the
+Workshop tab as soon as the first scan after a fresh install finishes.
+
+Web projects (Wallpaper Engine `type: "web"`, such as Matrix Rain) render
+through `ryogami-web`, a WebKitGTK layer-shell host spawned per output by the
+daemon. Each project's declared properties are exposed in Scene properties and
+applied live through `applyUserProperties` (with `applyGeneralProperties` for
+the configured FPS); scene and web property overrides persist together.
 
 Scenes that follow the cursor (camera parallax, mouse-driven effects) react
 while the pointer is over the desktop, the same way Stage's Parallax does. The
