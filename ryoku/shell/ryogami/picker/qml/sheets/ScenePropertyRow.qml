@@ -18,6 +18,7 @@ Item {
     readonly property bool _isRange: root._kind === "slider"
     readonly property bool _isCombo: root._kind === "combo"
     readonly property bool _isColour: root._kind === "color"
+    readonly property bool _isText: root._kind === "text"
     readonly property bool stacked: root.available > 0 && root.available < 590 * Theme.scale
     // Wallpaper Engine names its stock colour property by an untranslated UI key.
     readonly property string _caption: !root.row ? ""
@@ -31,6 +32,7 @@ Item {
     property real colG: 1
     property real colB: 1
     property string colorDraft: "1.000 1.000 1.000"
+    property string textDraft: ""
 
     implicitWidth: 200 * Theme.scale
     implicitHeight: layout.implicitHeight
@@ -50,6 +52,7 @@ Item {
         var c = root._parseColour(root.row.value)
         root.colR = c.r; root.colG = c.g; root.colB = c.b
         root.colorDraft = root._encodeColour(c.r, c.g, c.b)
+        root.textDraft = root.row.value === undefined || root.row.value === null ? "" : String(root.row.value)
     }
 
     function _clamp01(x) { return Math.max(0, Math.min(1, x)) }
@@ -82,6 +85,7 @@ Item {
         case "slider": return root._formatNumber(root.row.default)
         case "combo": return root._labelForValue(root.row.default)
         case "color": { var c = root._parseColour(root.row.default); return root._encodeColour(c.r, c.g, c.b) }
+        case "text": return root.row.default === undefined || root.row.default === null ? "" : String(root.row.default)
         }
         return root._formatNumber(root.row.default)
     }
@@ -94,6 +98,7 @@ Item {
         case "combo": return root.localChoice !== root.row.default
         case "color": { var c = root._parseColour(root.row.default)
             return Math.abs(root.colR - c.r) > 1e-4 || Math.abs(root.colG - c.g) > 1e-4 || Math.abs(root.colB - c.b) > 1e-4 }
+        case "text": return root.textDraft !== (root.row.value === undefined || root.row.value === null ? "" : String(root.row.value))
         }
         return false
     }
@@ -197,6 +202,7 @@ Item {
                         : root._isRange ? rangeControl
                         : root._isCombo ? comboControl
                         : root._isColour ? colourControl
+                        : root._isText ? textControl
                         : unsupportedControl
                 }
             }
@@ -411,6 +417,20 @@ Item {
                     color: Theme.withAlpha(Theme.surfaceText, 0.7)
                     renderType: Text.NativeRendering
                 }
+            }
+        }
+    }
+
+    Component {
+        id: textControl
+        TextField {
+            width: parent ? parent.width : 0
+            text: root.textDraft
+            placeholder: root.row && root.row.default !== undefined ? String(root.row.default) : ""
+            onEdited: (t) => root.textDraft = t
+            onCommitted: (t) => {
+                root.textDraft = t
+                root.committed(root.row.name, t)
             }
         }
     }

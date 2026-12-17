@@ -161,7 +161,7 @@ Item {
         return out
     }
     function _isEditable(r) {
-        return r.kind === "bool" || r.kind === "slider" || r.kind === "combo" || r.kind === "color"
+        return r.kind === "bool" || r.kind === "slider" || r.kind === "combo" || r.kind === "color" || r.kind === "text"
     }
     function _effective(r) {
         return (root.pending[r.name] !== undefined) ? root.pending[r.name] : r.value

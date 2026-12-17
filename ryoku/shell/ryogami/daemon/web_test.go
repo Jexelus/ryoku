@@ -27,10 +27,12 @@ func TestWebPayloadMergesOverridesAndFps(t *testing.T) {
 		"general": map[string]interface{}{"properties": map[string]interface{}{
 			"color": map[string]interface{}{"type": "color", "value": "0 1 0"},
 			"speed": map[string]interface{}{"type": "slider", "value": 30},
+			"font":  map[string]interface{}{"type": "textinput", "value": "monospace"},
 		}},
 	})
 	touch(t, filepath.Join(dir, "index.html"))
 	d.workshop.props.setValue(id, "color", "1 0 0")
+	d.workshop.props.setValue(id, "font", "serif")
 
 	var payload struct {
 		Properties map[string]map[string]interface{} `json:"properties"`
@@ -44,6 +46,9 @@ func TestWebPayloadMergesOverridesAndFps(t *testing.T) {
 	}
 	if got := payload.Properties["speed"]["value"]; got != float64(30) {
 		t.Fatalf("speed default = %v", got)
+	}
+	if got := payload.Properties["font"]["value"]; got != "serif" {
+		t.Fatalf("font override = %v", got)
 	}
 	if got := payload.General["fps"]; got != float64(60) {
 		t.Fatalf("general fps = %v", got)
