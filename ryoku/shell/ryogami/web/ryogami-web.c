@@ -224,7 +224,9 @@ int main(int argc, char **argv)
     gtk_layer_set_anchor(GTK_WINDOW(state.window), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
     gtk_layer_set_anchor(GTK_WINDOW(state.window), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
     gtk_layer_set_anchor(GTK_WINDOW(state.window), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
-    gtk_layer_set_exclusive_zone(GTK_WINDOW(state.window), 0);
+    /* -1 lets the background surface ignore the panel's reserved strip and cover
+       the whole output, including the gaps between the bar islands. */
+    gtk_layer_set_exclusive_zone(GTK_WINDOW(state.window), -1);
     gtk_layer_set_keyboard_mode(GTK_WINDOW(state.window), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
     gtk_window_set_decorated(GTK_WINDOW(state.window), FALSE);
     gtk_window_set_title(GTK_WINDOW(state.window), "ryogami-web");
