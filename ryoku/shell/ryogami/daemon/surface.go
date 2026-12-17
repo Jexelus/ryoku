@@ -111,6 +111,10 @@ func (w *wallSurface) showScene(pic, fit string) {
 	w.showEntry(pic, fit, nil, true, false, false, true, videoClip{})
 }
 
+func (w *wallSurface) showWeb(pic, fit string) {
+	w.showEntry(pic, fit, nil, true, false, false, false, videoClip{})
+}
+
 func commitMatchingPreview(e *frameEntry, pic, fit string, live, isVideo, preview bool, clip videoClip) bool {
 	if preview || !e.Preview || e.Path != pic || live || clip.path != "" {
 		return false
@@ -158,6 +162,10 @@ func (w *wallSurface) showOutputPreview(name, pic, fit string, tr interface{}, l
 
 func (w *wallSurface) showOutputScene(name, pic, fit string) {
 	w.showOutputEntry(name, pic, fit, nil, true, false, false, true, videoClip{})
+}
+
+func (w *wallSurface) showOutputWeb(name, pic, fit string) {
+	w.showOutputEntry(name, pic, fit, nil, true, false, false, false, videoClip{})
 }
 
 func (w *wallSurface) showOutputEntry(name, pic, fit string, tr interface{}, live, isVideo, preview, pointer bool, clip videoClip) {
