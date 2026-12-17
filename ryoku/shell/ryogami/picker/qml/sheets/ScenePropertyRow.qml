@@ -11,6 +11,7 @@ Item {
     property real available: 0
 
     signal committed(string name, var value)
+    signal colorPickerRequested(string name, string hex, var anchor)
 
     readonly property string _kind: root.row ? String(root.row.kind) : ""
     readonly property bool _isGroup: root._kind === "group"
@@ -31,6 +32,7 @@ Item {
     property real colR: 1
     property real colG: 1
     property real colB: 1
+    property string hexDraft: "#FFFFFF"
     property string textDraft: ""
 
     implicitWidth: 200 * Theme.scale
@@ -50,6 +52,7 @@ Item {
         root.rangeValue = isFinite(n) ? n : 0
         var c = root._parseColour(root.row.value)
         root.colR = c.r; root.colG = c.g; root.colB = c.b
+        root.hexDraft = root._hexOf(c.r, c.g, c.b)
         root.textDraft = root.row.value === undefined || root.row.value === null ? "" : String(root.row.value)
     }
 
@@ -67,7 +70,10 @@ Item {
         var s = n.toString(16).toUpperCase()
         return s.length < 2 ? "0" + s : s
     }
-    readonly property string _colourHex: "#" + root._hexPart(root.colR) + root._hexPart(root.colG) + root._hexPart(root.colB)
+    function _hexOf(r, g, b) {
+        return "#" + root._hexPart(r) + root._hexPart(g) + root._hexPart(b)
+    }
+    readonly property string _colourHex: root._hexOf(root.colR, root.colG, root.colB)
     function _formatNumber(v) {
         var x = Number(v)
         if (!isFinite(x))
@@ -114,11 +120,14 @@ Item {
         var s = String(hex || "").trim()
         if (s.charAt(0) === "#")
             s = s.substring(1)
-        if (!/^[0-9a-fA-F]{6}$/.test(s))
+        if (!/^[0-9a-fA-F]{6}$/.test(s)) {
+            root.hexDraft = root._colourHex
             return
+        }
         root.colR = parseInt(s.substring(0, 2), 16) / 255
         root.colG = parseInt(s.substring(2, 4), 16) / 255
         root.colB = parseInt(s.substring(4, 6), 16) / 255
+        root.hexDraft = "#" + s.toUpperCase()
         root._commitColour()
     }
 
@@ -279,15 +288,42 @@ Item {
 
     Component {
         id: colourControl
-        Item {
+        RowLayout {
             width: parent ? parent.width : 0
-            implicitHeight: colourPicker.implicitHeight
+            spacing: 8 * Theme.scale
 
-            LightingColorPicker {
-                id: colourPicker
-                width: parent.width
-                value: root._colourHex
-                onChosen: (hex) => root._applyHex(hex)
+            Rectangle {
+                id: colourSwatch
+                Layout.preferredWidth: 34 * Theme.scale
+                Layout.preferredHeight: 26 * Theme.scale
+                radius: Theme.radius
+                color: root._colourHex
+                border.width: swatchArea.containsMouse ? 2 : 1
+                border.color: swatchArea.containsMouse
+                    ? Theme.withAlpha(Theme.surfaceText, 0.85)
+                    : Theme.withAlpha(Theme.outline, 0.58)
+                Behavior on border.color { ColorAnimation { duration: Theme.fast } }
+
+                MouseArea {
+                    id: swatchArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.colorPickerRequested(root.row.name, root._colourHex, colourSwatch)
+                }
+            }
+
+            TextField {
+                id: hexField
+                Layout.preferredWidth: 150 * Theme.scale
+                variant: "field"
+                text: root.hexDraft
+                placeholder: I18n.tr("#RRGGBB")
+                onEdited: (t) => root.hexDraft = t
+                onCommitted: (t) => {
+                    root.hexDraft = t
+                    root._applyHex(t)
+                }
             }
         }
     }
