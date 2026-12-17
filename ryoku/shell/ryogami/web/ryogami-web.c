@@ -38,6 +38,9 @@ typedef struct {
     int width;
     int height;
     double view_scale;
+    guint recreate_source;
+    int crashes;
+    gint64 last_crash_us;
 } WebView;
 
 typedef struct {
@@ -108,6 +111,10 @@ static void destroy_view(WebView *state)
     if (!state)
         return;
     state->closing = TRUE;
+    if (state->recreate_source) {
+        g_source_remove(state->recreate_source);
+        state->recreate_source = 0;
+    }
     if (views && g_hash_table_lookup(views, state->output) == state)
         g_hash_table_remove(views, state->output);
     if (state->view) {
@@ -168,6 +175,12 @@ static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer da
     fflush(stdout);
 }
 
+static void create_view(const gchar *output, const gchar *url, const gchar *fit,
+                        int x, int y, int width, int height, double view_scale,
+                        const gchar *model, const gchar *initial_props,
+                        const gchar *initial_audio, int crashes, gint64 last_crash_us);
+static gboolean recreate_crashed_view(gpointer data);
+
 static void web_process_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data)
 {
     (void)view;
@@ -176,7 +189,57 @@ static void web_process_terminated(WebKitWebView *view, WebKitWebProcessTerminat
         return;
     g_printerr("ryogami-web: web process terminated (%d) on %s\n", (int)reason, state->output ? state->output : "");
     fflush(stderr);
-    exit(1);
+    state->loaded = FALSE;
+    gint64 now = g_get_monotonic_time();
+    if (now - state->last_crash_us > 60 * G_USEC_PER_SEC)
+        state->crashes = 0;
+    state->crashes++;
+    state->last_crash_us = now;
+    if (state->crashes > 5) {
+        g_printerr("ryogami-web: web process keeps dying on %s; restarting host\n",
+                   state->output ? state->output : "");
+        fflush(stderr);
+        exit(1);
+    }
+    if (state->recreate_source == 0) {
+        if (state->window)
+            gtk_widget_hide(state->window);
+        guint delay = 1000 * (guint)state->crashes;
+        if (delay > 8000)
+            delay = 8000;
+        state->recreate_source = g_timeout_add(delay, recreate_crashed_view, state);
+    }
+}
+
+static gboolean recreate_crashed_view(gpointer data)
+{
+    WebView *old = data;
+    if (!old || old->closing)
+        return G_SOURCE_REMOVE;
+    old->recreate_source = 0;
+    if (!views || g_hash_table_lookup(views, old->output) != old)
+        return G_SOURCE_REMOVE;
+
+    gchar *output = g_strdup(old->output);
+    gchar *url = g_strdup(old->url);
+    gchar *fit = g_strdup(old->fit);
+    gchar *model = g_strdup(old->model);
+    gchar *props = g_strdup(old->last_props);
+    gchar *audio = g_strdup(old->pending_audio);
+    int x = old->x, y = old->y, width = old->width, height = old->height;
+    double view_scale = old->view_scale;
+    int crashes = old->crashes;
+    gint64 last_crash_us = old->last_crash_us;
+    destroy_view(old);
+    create_view(output, url, fit, x, y, width, height, view_scale, model,
+                props, audio, crashes, last_crash_us);
+    g_free(output);
+    g_free(url);
+    g_free(fit);
+    g_free(model);
+    g_free(props);
+    g_free(audio);
+    return G_SOURCE_REMOVE;
 }
 
 static GdkMonitor *pick_monitor(GdkDisplay *display, int x, int y, int width, int height, const char *model)
@@ -280,7 +343,8 @@ static gchar *build_bootstrap_js(double view_scale)
 
 static void create_view(const gchar *output, const gchar *url, const gchar *fit,
                         int x, int y, int width, int height, double view_scale,
-                        const gchar *model)
+                        const gchar *model, const gchar *initial_props,
+                        const gchar *initial_audio, int crashes, gint64 last_crash_us)
 {
     if (!views || !output || !*output || !url || !*url) {
         g_printerr("ryogami-web: invalid view spec\n");
@@ -298,6 +362,12 @@ static void create_view(const gchar *output, const gchar *url, const gchar *fit,
     state->width = width;
     state->height = height;
     state->view_scale = view_scale;
+    state->crashes = crashes;
+    state->last_crash_us = last_crash_us;
+    if (initial_props && *initial_props)
+        state->last_props = g_strdup(initial_props);
+    if (initial_audio && *initial_audio)
+        state->pending_audio = g_strdup(initial_audio);
 
     state->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     GdkDisplay *display = gtk_widget_get_display(state->window);
@@ -366,7 +436,7 @@ static gboolean deliver_stdin_line(gpointer data)
                 create_view(fields[0], fields[1], fields[2],
                             atoi(fields[3]), atoi(fields[4]),
                             atoi(fields[5]), atoi(fields[6]),
-                            atof(fields[7]), fields[8]);
+                            atof(fields[7]), fields[8], NULL, NULL, 0, 0);
             } else {
                 g_printerr("ryogami-web: malformed view command\n");
             }
@@ -449,7 +519,8 @@ int main(int argc, char **argv)
     views = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
     if (url)
-        create_view(output, url, fit, x, y, width, height, view_scale, model);
+        create_view(output, url, fit, x, y, width, height, view_scale, model,
+                    NULL, NULL, 0, 0);
 
     GThread *reader = g_thread_new("ryogami-web-stdin", stdin_reader, NULL);
     (void)reader;

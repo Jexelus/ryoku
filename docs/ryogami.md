@@ -110,7 +110,9 @@ through one `ryogami-web`, a WebKitGTK host owning one layer-shell window/view
 per output, covering the whole output including the gaps around the bar
 islands. Outputs share a single WebKitWebContext and WebKitNetworkProcess while
 each still has its own WebKitWebProcess, so adding a monitor does not duplicate
-the UI and network processes.
+the UI and network processes. If one output's web process dies, its view is
+recreated in place after a short backoff without disturbing the other outputs;
+after repeated crashes the whole helper exits cleanly for the daemon to respawn.
 Each project's declared properties are exposed in Scene properties (including
 text and file-path inputs) and applied live through `applyUserProperties` (with
 `applyGeneralProperties` for the configured FPS); scene and web property
