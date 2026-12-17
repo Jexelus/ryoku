@@ -263,8 +263,22 @@ int main(int argc, char **argv)
         gtk_window_set_default_size(GTK_WINDOW(state.window), width, height);
 
     WebKitUserContentManager *content = webkit_user_content_manager_new();
+    /* GTK's fractional scaling makes screen.width report physical pixels on
+       monitors scaled below 1 (1920 on DP-1) while the CSS viewport is logical
+       (1600). Pages such as p5 wallpapers size their canvas from screen.width,
+       which shifts the content off-centre and clips it. Pin the Screen metrics
+       to the viewport so display-size and canvas-size agree. */
     const char *bootstrap_js =
-        "(function(){if(typeof window.wallpaperRegisterAudioListener!=='function'){window.wallpaperRegisterAudioListener=function(cb){if(typeof cb!=='function')return;window.__ryogamiAudioListener=cb;if(window.__ryogamiAudioFrame){try{cb(window.__ryogamiAudioFrame);}catch(e){}}};}})();";
+        "(function(){"
+        "try{var s=window.screen;"
+        "function pin(n,v){try{Object.defineProperty(s,n,{configurable:true,get:v});}catch(e){}}"
+        "pin('width',function(){return window.innerWidth;});"
+        "pin('height',function(){return window.innerHeight;});"
+        "pin('availWidth',function(){return window.innerWidth;});"
+        "pin('availHeight',function(){return window.innerHeight;});"
+        "}catch(e){}"
+        "if(typeof window.wallpaperRegisterAudioListener!=='function'){window.wallpaperRegisterAudioListener=function(cb){if(typeof cb!=='function')return;window.__ryogamiAudioListener=cb;if(window.__ryogamiAudioFrame){try{cb(window.__ryogamiAudioFrame);}catch(e){}}};}"
+        "})();";
     WebKitUserScript *bootstrap = webkit_user_script_new(
         bootstrap_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
         WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
