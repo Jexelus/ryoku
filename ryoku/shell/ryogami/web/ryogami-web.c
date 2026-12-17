@@ -209,6 +209,7 @@ int main(int argc, char **argv)
     const char *fit = "cover";
     const char *model = "";
     int x = -1, y = -1, width = -1, height = -1;
+    double view_scale = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--url") && i + 1 < argc)
             url = argv[++i];
@@ -226,9 +227,11 @@ int main(int argc, char **argv)
             width = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--height") && i + 1 < argc)
             height = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--scale") && i + 1 < argc)
+            view_scale = atof(argv[++i]);
     }
     if (!url) {
-        fprintf(stderr, "usage: ryogami-web --url <file-url> [--output NAME] [--x N --y N --width N --height N] [--fit MODE]\n");
+        fprintf(stderr, "usage: ryogami-web --url <file-url> [--output NAME] [--x N --y N --width N --height N] [--scale S] [--fit MODE]\n");
         return 2;
     }
 
@@ -268,8 +271,24 @@ int main(int argc, char **argv)
        (1600). Pages such as p5 wallpapers size their canvas from screen.width,
        which shifts the content off-centre and clips it. Pin the Screen metrics
        to the viewport so display-size and canvas-size agree. */
-    const char *bootstrap_js =
+    /* GTK3 Wayland rounds fractional outputs up to an integer scale factor
+       (2 on DP-1/DP-2), and WebKit reports that as devicePixelRatio. Canvas
+       wallpapers such as p5 then allocate four times the pixels and each
+       WebKitWebProcess grows by hundreds of MB. Pin devicePixelRatio to the
+       real physical/logical scale passed by the daemon so canvas backing
+       stores match the monitor instead. Screen metrics stay pinned to the CSS
+       viewport as before. */
+    gchar *dpr_js = NULL;
+    if (view_scale > 0.0) {
+        char scale_buf[G_ASCII_DTOSTR_BUF_SIZE];
+        g_ascii_formatd(scale_buf, sizeof(scale_buf), "%.6g", view_scale);
+        dpr_js = g_strdup_printf(
+            "try{Object.defineProperty(window,'devicePixelRatio',{configurable:true,get:function(){return %s;}});}catch(e){}",
+            scale_buf);
+    }
+    gchar *bootstrap_js = g_strdup_printf(
         "(function(){"
+        "%s"
         "try{var s=window.screen;"
         "function pin(n,v){try{Object.defineProperty(s,n,{configurable:true,get:v});}catch(e){}}"
         "pin('width',function(){return window.innerWidth;});"
@@ -278,10 +297,13 @@ int main(int argc, char **argv)
         "pin('availHeight',function(){return window.innerHeight;});"
         "}catch(e){}"
         "if(typeof window.wallpaperRegisterAudioListener!=='function'){window.wallpaperRegisterAudioListener=function(cb){if(typeof cb!=='function')return;window.__ryogamiAudioListener=cb;if(window.__ryogamiAudioFrame){try{cb(window.__ryogamiAudioFrame);}catch(e){}}};}"
-        "})();";
+        "})();",
+        dpr_js ? dpr_js : "");
+    g_free(dpr_js);
     WebKitUserScript *bootstrap = webkit_user_script_new(
         bootstrap_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
         WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    g_free(bootstrap_js);
     webkit_user_content_manager_add_script(content, bootstrap);
     webkit_user_script_unref(bootstrap);
     state.view = WEBKIT_WEB_VIEW(webkit_web_view_new_with_user_content_manager(content));

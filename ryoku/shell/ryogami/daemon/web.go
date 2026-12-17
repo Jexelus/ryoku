@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -131,13 +132,15 @@ func (w *webManager) logPath() string {
 }
 
 // outputLaunchInfo converts the compositor's physical output rect into GDK's
-// logical monitor rect and carries the EDID model for exact monitor selection.
-func outputLaunchInfo(name string) (x, y, width, height int, model string) {
+// logical monitor rect, carries the physical/logical scale so the page's
+// devicePixelRatio can match the output instead of GTK's rounded integer scale,
+// and carries the EDID model for exact monitor selection.
+func outputLaunchInfo(name string) (x, y, width, height int, scale float64, model string) {
 	for _, o := range outputs.list() {
 		if o.Name != name {
 			continue
 		}
-		scale := o.Scale
+		scale = o.Scale
 		if scale <= 0 {
 			scale = 1
 		}
@@ -146,9 +149,9 @@ func outputLaunchInfo(name string) (x, y, width, height int, model string) {
 		if w <= 0 || h <= 0 {
 			w, h = o.Width, o.Height
 		}
-		return o.X, o.Y, w, h, o.Model
+		return o.X, o.Y, w, h, scale, o.Model
 	}
-	return -1, -1, -1, -1, ""
+	return -1, -1, -1, -1, 0, ""
 }
 
 func webURL(itemDir, file string) (string, error) {
@@ -168,13 +171,16 @@ func (m *webManager) targets(outputs []string) []string {
 }
 
 func (m *webManager) launchArgs(spec webSpec) []string {
-	x, y, width, height, model := outputLaunchInfo(spec.output)
+	x, y, width, height, scale, model := outputLaunchInfo(spec.output)
 	args := []string{"--url", spec.url, "--output", spec.output, "--fit", spec.fit}
 	if x >= 0 && y >= 0 {
 		args = append(args, "--x", fmt.Sprint(x), "--y", fmt.Sprint(y))
 	}
 	if width > 0 && height > 0 {
 		args = append(args, "--width", fmt.Sprint(width), "--height", fmt.Sprint(height))
+	}
+	if scale > 0 {
+		args = append(args, "--scale", strconv.FormatFloat(scale, 'f', -1, 64))
 	}
 	if model != "" {
 		args = append(args, "--model", model)

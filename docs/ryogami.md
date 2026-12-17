@@ -114,6 +114,9 @@ text and file-path inputs) and applied live through `applyUserProperties` (with
 overrides persist together. Pages that call `window.wallpaperRegisterAudioListener`
 receive a 128-value stereo spectrum (64 log-spaced bands per channel) captured
 from the default PulseAudio/PipeWire sink monitor while a web wallpaper runs.
+`ryogami-web` also pins `screen` metrics to the CSS viewport and
+`devicePixelRatio` to the output's real physical/logical scale (GTK3 rounds
+fractional scales up to 2, which made canvas wallpapers allocate 4× pixels).
 
 Scenes that follow the cursor (camera parallax, mouse-driven effects) react
 while the pointer is over the desktop, the same way Stage's Parallax does. The
