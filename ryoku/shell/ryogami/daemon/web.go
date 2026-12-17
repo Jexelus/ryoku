@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -28,29 +29,76 @@ type webSpec struct {
 }
 
 type webProc struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	output  string
-	weID    string
-	itemDir string
-	url     string
-	fit     string
-	argsKey string
-	props   string
-	gen     int64
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	out       chan string
+	closeOnce sync.Once
+	output    string
+	weID      string
+	itemDir   string
+	url       string
+	fit       string
+	argsKey   string
+	props     string
+	gen       int64
+}
+
+func (p *webProc) startWriter() {
+	p.out = make(chan string, 64)
+	go func() {
+		defer p.stdin.Close()
+		for line := range p.out {
+			if _, err := io.WriteString(p.stdin, line+"\n"); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+func (p *webProc) enqueue(line string, wait bool) bool {
+	if p.out == nil {
+		return false
+	}
+	if wait {
+		timer := time.NewTimer(500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case p.out <- line:
+			return true
+		case <-timer.C:
+			return false
+		}
+	}
+	select {
+	case p.out <- line:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *webProc) closeInput() {
+	p.closeOnce.Do(func() {
+		if p.out != nil {
+			close(p.out)
+		} else if p.stdin != nil {
+			_ = p.stdin.Close()
+		}
+	})
 }
 
 // webManager drives one ryogami-web WebKitGTK layer-shell process per output.
 type webManager struct {
-	mu      sync.Mutex
-	gen     int64
-	procs   map[string]*webProc
-	slotGen map[string]int64
-	deaths  map[string]int
-	deathAt map[string]time.Time
-	paused  bool
-	bin     string
-	log     *os.File
+	mu          sync.Mutex
+	gen         int64
+	procs       map[string]*webProc
+	slotGen     map[string]int64
+	deaths      map[string]int
+	deathAt     map[string]time.Time
+	paused      bool
+	bin         string
+	log         *os.File
+	audioCancel context.CancelFunc
 }
 
 func newWebManager() *webManager {
@@ -139,7 +187,7 @@ func argsKey(args []string) string { return strings.Join(args, "\x00") }
 func (m *webManager) spawnLocked(spec webSpec, gen int64) *webProc {
 	args := m.launchArgs(spec)
 	cmd := exec.Command(m.bin, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
 	logPath := m.logPath()
 	var logFile *os.File
 	if logPath != "" {
@@ -169,10 +217,7 @@ func (m *webManager) spawnLocked(spec webSpec, gen int64) *webProc {
 	}
 	props := spec.props
 	if strings.TrimSpace(props) == "" {
-		props = "{}"
-	}
-	if _, err := io.WriteString(stdin, props+"\n"); err != nil {
-		fmt.Fprintf(os.Stderr, "ryogami: %s properties on %q: %v\n", webDaemon, spec.output, err)
+		props = `{"properties":{},"general":{}}`
 	}
 	proc := &webProc{
 		cmd:     cmd,
@@ -186,6 +231,8 @@ func (m *webManager) spawnLocked(spec webSpec, gen int64) *webProc {
 		props:   props,
 		gen:     gen,
 	}
+	proc.startWriter()
+	proc.enqueue("P"+props, false)
 	if m.paused {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGSTOP)
 	}
@@ -200,7 +247,11 @@ func (m *webManager) watch(proc *webProc, spec webSpec) {
 	if tracked {
 		delete(m.procs, proc.output)
 	}
+	if len(m.procs) == 0 {
+		m.stopAudioLocked()
+	}
 	m.mu.Unlock()
+	proc.closeInput()
 	if !tracked {
 		return
 	}
@@ -217,7 +268,6 @@ func (m *webManager) respawn(output string, spec webSpec, gen int64) {
 	m.deaths[output]++
 	m.deathAt[output] = now
 	n := m.deaths[output]
-	paused := m.paused
 	m.mu.Unlock()
 	if n > 5 {
 		fmt.Fprintf(os.Stderr, "ryogami: %s on %q keeps dying; leaving the preview still\n", webDaemon, output)
@@ -230,7 +280,7 @@ func (m *webManager) respawn(output string, spec webSpec, gen int64) {
 	time.Sleep(delay)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.slotGen[output] != gen || m.paused != paused {
+	if m.slotGen[output] != gen {
 		return
 	}
 	if _, ok := m.procs[output]; ok {
@@ -238,6 +288,7 @@ func (m *webManager) respawn(output string, spec webSpec, gen int64) {
 	}
 	if proc := m.spawnLocked(spec, gen); proc != nil {
 		m.procs[output] = proc
+		m.ensureAudioLocked()
 	}
 }
 
@@ -250,7 +301,7 @@ func (m *webManager) Show(weID, itemDir, pageURL string, outputs []string, props
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if strings.TrimSpace(propsJSON) == "" {
-		propsJSON = "{}"
+		propsJSON = `{"properties":{},"general":{}}`
 	}
 	m.gen++
 	gen := m.gen
@@ -270,7 +321,7 @@ func (m *webManager) Show(weID, itemDir, pageURL string, outputs []string, props
 		if existing := m.procs[output]; existing != nil &&
 			existing.weID == weID && existing.itemDir == itemDir &&
 			existing.fit == fit && existing.argsKey == key {
-			if _, err := io.WriteString(existing.stdin, propsJSON+"\n"); err == nil {
+			if existing.enqueue("P"+propsJSON, true) {
 				existing.props = propsJSON
 				m.slotGen[output] = gen
 				existing.gen = gen
@@ -289,13 +340,14 @@ func (m *webManager) Show(weID, itemDir, pageURL string, outputs []string, props
 		}
 		m.procs[output] = proc
 	}
+	if len(m.procs) > 0 {
+		m.ensureAudioLocked()
+	}
 	return nil
 }
 
 func (m *webManager) killProcLocked(proc *webProc) {
-	if proc.stdin != nil {
-		_ = proc.stdin.Close()
-	}
+	proc.closeInput()
 	if proc.cmd != nil && proc.cmd.Process != nil {
 		_ = syscall.Kill(-proc.cmd.Process.Pid, syscall.SIGKILL)
 	}
@@ -313,6 +365,7 @@ func (m *webManager) StopOutputs(want []string) {
 			delete(m.procs, k)
 		}
 		m.slotGen = map[string]int64{}
+		m.stopAudioLocked()
 		m.mu.Unlock()
 		m.reapOrphans()
 		return
@@ -323,6 +376,9 @@ func (m *webManager) StopOutputs(want []string) {
 			m.killProcLocked(p)
 			delete(m.procs, output)
 		}
+	}
+	if len(m.procs) == 0 {
+		m.stopAudioLocked()
 	}
 	m.mu.Unlock()
 }
@@ -340,6 +396,7 @@ func (m *webManager) Stop() {
 		delete(m.procs, k)
 	}
 	m.slotGen = map[string]int64{}
+	m.stopAudioLocked()
 	m.mu.Unlock()
 	m.reapOrphans()
 }

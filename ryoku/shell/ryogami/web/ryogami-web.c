@@ -16,6 +16,7 @@ typedef struct {
     WebKitWebView *view;
     gboolean loaded;
     gchar *pending;
+    gchar *pending_audio;
     GdkMonitor *monitor;
     gchar *url;
     gchar *output;
@@ -39,6 +40,22 @@ static void apply_properties(WebState *state, const gchar *json)
     g_free(script);
 }
 
+static void apply_audio(WebState *state, const gchar *json)
+{
+    if (!state->loaded) {
+        g_free(state->pending_audio);
+        state->pending_audio = g_strdup(json);
+        return;
+    }
+    if (!json || !*json)
+        return;
+    gchar *script = g_strdup_printf(
+        "(function(a){window.__ryogamiAudioFrame=a;try{if(typeof window.__ryogamiAudioListener==='function')window.__ryogamiAudioListener(a);}catch(e){console.error('ryogami-web audio: '+e);}})(%s);",
+        json);
+    webkit_web_view_evaluate_javascript(state->view, script, -1, NULL, NULL, NULL, eval_done, NULL);
+    g_free(script);
+}
+
 typedef struct {
     WebState *state;
     gchar *line;
@@ -48,7 +65,11 @@ static gboolean deliver_stdin_line(gpointer data)
 {
     StdinLine *item = data;
     gchar *line = g_strstrip(item->line);
-    if (line[0])
+    if (line[0] == 'P')
+        apply_properties(item->state, line + 1);
+    else if (line[0] == 'A')
+        apply_audio(item->state, line + 1);
+    else if (line[0])
         apply_properties(item->state, line);
     g_free(item->line);
     g_free(item);
@@ -99,6 +120,12 @@ static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer da
         gchar *json = state->pending;
         state->pending = NULL;
         apply_properties(state, json);
+        g_free(json);
+    }
+    if (state->pending_audio) {
+        gchar *json = state->pending_audio;
+        state->pending_audio = NULL;
+        apply_audio(state, json);
         g_free(json);
     }
     g_print("READY %s\n", state->output ? state->output : "");
@@ -251,6 +278,8 @@ int main(int argc, char **argv)
     webkit_settings_set_allow_universal_access_from_file_urls(settings, TRUE);
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);
     webkit_settings_set_enable_developer_extras(settings, FALSE);
+    if (g_getenv("RYOGAMI_WEB_DEBUG"))
+        webkit_settings_set_enable_write_console_messages_to_stdout(settings, TRUE);
     GdkRGBA black = {0.0, 0.0, 0.0, 1.0};
     webkit_web_view_set_background_color(state.view, &black);
 

@@ -31,7 +31,7 @@ license=('GPL-3.0-or-later')
 # WebKitGTK layer-shell host (webkit2gtk-4.1 + gtk-layer-shell).
 depends=('imagemagick' 'ffmpeg' 'quickshell'
          'qt6-multimedia' 'qt6-imageformats' 'skwd-paper-bin'
-         'gtk-layer-shell' 'webkit2gtk-4.1')
+         'gtk-layer-shell' 'webkit2gtk-4.1' 'libpulse')
 makedepends=('go' 'wayland' 'wayland-protocols' 'cmake' 'ninja' 'qt6-shadertools'
              'qt6-declarative' 'qt6-multimedia' 'vulkan-headers' 'pkgconf')
 optdepends=('yt-dlp: YouTube wallpaper source'
